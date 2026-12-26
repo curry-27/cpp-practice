@@ -850,6 +850,17 @@ body {
   border-top: 1px solid var(--border);
 }
 
+.same-cat-row {
+  margin-top: 10px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* 个人笔记与 AI 追问 */
 .study-assist-box {
   margin-top: 14px;

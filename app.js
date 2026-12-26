@@ -109,6 +109,8 @@
     pickedBugLine: null,
     symptomVisible: true,
     recentIds: [],
+    history: [],
+    historyPos: -1,
     reviewListType: 'wrong',
     reviewCat: 'all',
     cheatTag: 'all',
@@ -565,6 +567,46 @@
     loadQuestion(chosen);
   }
 
+  function pickSameCategoryQuestion() {
+    const cur = ui.currentQ;
+    if (!cur) { pickNextQuestion(); return; }
+    exitDrillQueue();
+    const targetCat = cur.cat;
+    const targetLang = getQuestionLang(cur);
+    const all = getAllQuestions().filter(q =>
+      q.cat === targetCat &&
+      q.id !== cur.id &&
+      (targetCat !== 'vs_bug' || ui.lang === 'all' || getQuestionLang(q) === targetLang)
+    );
+    const solvedSet = new Set(state.solvedIds || []);
+    const unseen = ui.preferUnseen ? all.filter(q => !solvedSet.has(q.id)) : [];
+    const canDyn = ui.useDynamic && targetCat !== 'vs_bug' && window.CPP_DYNAMIC_GEN;
+    if (canDyn && (all.length === 0 || (unseen.length === 0 && Math.random() < 0.35))) {
+      const dyn = window.CPP_DYNAMIC_GEN.generate(targetCat, targetLang);
+      if (dyn) { loadQuestion(dyn); return; }
+    }
+    const candidates = unseen.length ? unseen : all;
+    if (!candidates.length) { pickNextQuestion(); return; }
+    const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+    loadQuestion(chosen);
+  }
+
+  function goPrevQuestion() {
+    if (ui.historyPos <= 0) return;
+    ui.historyPos -= 1;
+    loadQuestion(ui.history[ui.historyPos], { fromHistory: true });
+    updateQueueBanner();
+  }
+
+  function goNextOrHistory() {
+    if (ui.historyPos >= 0 && ui.historyPos < ui.history.length - 1) {
+      ui.historyPos += 1;
+      loadQuestion(ui.history[ui.historyPos], { fromHistory: true });
+      updateQueueBanner();
+      return;
+    }
+    pickNextQuestion();
+  }
   function prepareDisplayOptions(q) {
     const rawOpts = q.options || [];
     if (q.noShuffle || rawOpts.length < 2) {
@@ -578,7 +620,20 @@
     ui.displayAnswer = shuffled.findIndex(item => item.isRight);
   }
 
-  function loadQuestion(q) {
+  function loadQuestion(q, opts) {
+    const fromHistory = opts && opts.fromHistory;
+    if (!fromHistory && q) {
+      if (ui.historyPos < ui.history.length - 1) {
+        ui.history = ui.history.slice(0, ui.historyPos + 1);
+      }
+      if (!ui.history.length || ui.history[ui.history.length - 1].id !== q.id) {
+        ui.history.push(q);
+        if (ui.history.length > 50) ui.history.shift();
+      }
+      ui.historyPos = ui.history.length - 1;
+    }
+    if ($('btnPrev')) $('btnPrev').disabled = ui.historyPos <= 0;
+
     ui.currentQ = q;
     ui.answered = false;
     ui.lastAnswerRight = false;
@@ -813,6 +868,9 @@
 
     $('pitfallText').textContent = q.pitfall || '写完代码记得用 VS 单步调试（F10/F11）观察变量值。';
     $('selfJudge').classList.toggle('hidden', !showSelfJudge);
+    if ($('btnSameCatNext')) {
+      $('btnSameCatNext').textContent = `🎯 再来一道【${CAT_LABELS[q.cat] || q.cat}】`;
+    }
     $('solutionBox').classList.remove('hidden');
     updateQueueBanner();
     try {
@@ -1920,8 +1978,10 @@
       }
     });
 
+    if ($('btnPrev')) $('btnPrev').addEventListener('click', goPrevQuestion);
+    if ($('btnSameCatNext')) $('btnSameCatNext').addEventListener('click', pickSameCategoryQuestion);
     $('btnSkip').addEventListener('click', () => pickNextQuestion());
-    $('btnNext').addEventListener('click', () => pickNextQuestion());
+    $('btnNext').addEventListener('click', goNextOrHistory);
 
     // 键盘快捷键
     document.addEventListener('keydown', e => {
@@ -1932,8 +1992,10 @@
         handleChoiceSelect(parseInt(e.key, 10) - 1);
       } else if (e.key.toLowerCase() === 'h') {
         $('hintBox').classList.toggle('hidden');
+      } else if (e.key === 'ArrowLeft') {
+        goPrevQuestion();
       } else if (e.key === 'Enter') {
-        pickNextQuestion();
+        goNextOrHistory();
       }
     });
 

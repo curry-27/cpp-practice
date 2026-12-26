@@ -242,6 +242,11 @@
               <button class="btn btn-success" id="btnMarkRight">推对了（已掌握）</button>
               <button class="btn btn-danger" id="btnMarkWrong">翻车了（记错题本）</button>
             </div>
+
+            <!-- 同专题趁热再练快捷入口 -->
+            <div class="same-cat-row">
+              <button class="btn btn-primary-soft" id="btnSameCatNext" type="button">🎯 同专题再练一题</button>
+            </div>
           </div>
 
           <!-- 个人笔记 + AI 追问 -->
@@ -260,8 +265,9 @@
 
           <!-- 底部操作栏 -->
           <div class="q-footer">
-            <span class="shortcut-tip">快捷键：<kbd>1</kbd>-<kbd>4</kbd> 选答案 · <kbd>H</kbd> 提示 · <kbd>Enter</kbd> 下一题</span>
+            <span class="shortcut-tip">快捷键：<kbd>1</kbd>-<kbd>4</kbd> 选答案 · <kbd>H</kbd> 提示 · <kbd>←</kbd> 上一题 · <kbd>Enter</kbd> 下一题</span>
             <div class="footer-btns">
+              <button class="btn btn-ghost" id="btnPrev" disabled>← 上一题</button>
               <button class="btn btn-ghost" id="btnSkip">换一题</button>
               <button class="btn btn-primary" id="btnNext">下一题 →</button>
             </div>

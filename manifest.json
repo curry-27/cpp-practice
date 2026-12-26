@@ -1,12 +1,12 @@
 {
   "name": "C/C++ 看代码与排错 · 手机刷题台",
-  "short_name": "C++刷题",
-  "description": "面向大一 C 进阶与 C++ 学习者的离线+联网双模手机刷题工具：看代码猜输出、Visual Studio 找 Bug 闯关、手绘指针草稿板、错题本与口袋速查表。",
+  "short_name": "C/C++刷题",
+  "description": "面向大一软件工程的 C 与 C++ 双语言刷题排错台：320 题 + 17 类动态出题 + 50 道 VS 找 Bug + 指针草稿板与速查手册，支持断网秒开。",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#f2f6f9",
+  "background_color": "#f1f5f9",
   "theme_color": "#0d9488",
   "icons": [
     {

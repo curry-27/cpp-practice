@@ -1,5 +1,5 @@
-// C/C++ 看代码与排错 · PWA 离线缓存服务（纯本地零外部 CDN 依赖，断网秒开）
-const CACHE_NAME = 'cpp-drill-pwa-v5';
+// C/C++ 看代码与排错 · PWA 离线缓存服务（缓存秒开 + 后台静默更新，专治校园网/流量卡顿）
+const CACHE_NAME = 'cpp-drill-pwa-v6';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -35,22 +35,32 @@ self.addEventListener('activate', event => {
   );
 });
 
+// 策略：Stale-While-Revalidate（本地有缓存立刻 0 秒返回，后台悄悄联网更新缓存给下次打开用）
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  if (url.origin === self.location.origin) {
-    event.respondWith(
-      fetch(req)
-        .then(resp => {
-          if (resp && resp.status === 200) {
-            const copy = resp.clone();
-            caches.open(CACHE_NAME).then(c => c.put(req, copy));
-          }
-          return resp;
-        })
-        .catch(() => caches.match(req).then(c => c || caches.match('./index.html')))
-    );
-  }
+  if (url.origin !== self.location.origin) return;
+
+  event.respondWith(
+    caches.open(CACHE_NAME).then(cache =>
+      cache.match(req).then(cached => {
+        const networkFetch = fetch(req)
+          .then(resp => {
+            if (resp && resp.status === 200) {
+              cache.put(req, resp.clone());
+            }
+            return resp;
+          })
+          .catch(() => null);
+
+        if (cached) {
+          event.waitUntil(networkFetch);
+          return cached;
+        }
+        return networkFetch.then(resp => resp || cache.match('./index.html'));
+      })
+    )
+  );
 });
