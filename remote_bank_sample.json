@@ -1,0 +1,54 @@
+{
+  "name": "C/C++ 扩展题库示例",
+  "updated": "2026-12-26",
+  "questions": [
+    {
+      "id": "remote_demo_01",
+      "cat": "pointer",
+      "type": "output",
+      "diff": "基础",
+      "sub": "PTA 高频：指针反转数组",
+      "filename": "rev_ptr.c",
+      "prompt": "下面利用首尾双指针反转数组后，输出结果是什么？",
+      "code": "#include <stdio.h>\nint main() {\n    int a[4] = {1, 2, 3, 4};\n    int *l = a, *r = a + 3;\n    while (l < r) {\n        int t = *l; *l = *r; *r = t;\n        l++; r--;\n    }\n    printf(\"%d %d\", a[0], a[2]);\n    return 0;\n}",
+      "options": ["4 2", "4 3", "1 3", "3 2"],
+      "answer": 0,
+      "answerText": "4 2",
+      "steps": [
+        "第 1 轮交换 a[0] 和 a[3] 得到 {4, 2, 3, 1}。",
+        "第 2 轮交换 a[1] 和 a[2] 得到 {4, 3, 2, 1}。",
+        "循环结束输出 a[0]=4 和 a[2]=2。"
+      ],
+      "pitfall": "双指针相向移动终止条件写 l < r 即可，偶数长度数组不会互相越过。"
+    },
+    {
+      "id": "remote_demo_02",
+      "cat": "vs_bug",
+      "type": "bug",
+      "diff": "基础",
+      "sub": "PTA 易错：判断连等式 1 < x < 10",
+      "filename": "chain_cmp.c",
+      "prompt": "想判断 x 是否在 (1, 10) 开区间内，输入 x = 100 却依然输出 YES！点出出错行！",
+      "vsSymptom": "编译通过，x = 100 时错误地输出 YES",
+      "code": "#include <stdio.h>\nint main() {\n    int x = 100;\n    if (1 < x < 10) {\n        printf(\"YES\");\n    }\n    return 0;\n}",
+      "bugLines": [4],
+      "options": [
+        "第 4 行 1 < x < 10 会先算 1 < 100 得到 1，再算 1 < 10 永远为真！必须拆成 1 < x && x < 10",
+        "第 3 行 x = 100 溢出 int",
+        "第 5 行缺少分号",
+        "if 条件里不能用两个小于号，会编译报错"
+      ],
+      "answer": 0,
+      "answerText": "Bug 在第 4 行：C/C++ 不支持数学连等式，必须用 && 连接",
+      "fixDiff": {
+        "before": "if (1 < x < 10) {",
+        "after": "if (1 < x && x < 10) {"
+      },
+      "steps": [
+        "关系运算符从左向右结合：先算 1 < 100 结果为整数 1（真）。",
+        "再算 1 < 10 结果恒为 1（真），因此无论 x 多大都会进 if。"
+      ],
+      "pitfall": "C/C++ 判断区间永远用 && 连接两个独立条件：a < x && x < b。"
+    }
+  ]
+}
