@@ -473,7 +473,7 @@
           </div>
           <div class="field">
             <label for="aiModel">模型名称</label>
-            <input type="text" id="aiModel" class="text-input" placeholder="gemini-2.5-flash 或 deepseek-chat" />
+            <input type="text" id="aiModel" class="text-input" placeholder="点下方「自动检测可用模型」自动实测填写" />
           </div>
           <div class="field">
             <label for="aiApiKey">API Key</label>
@@ -481,6 +481,7 @@
           </div>
           <div class="btn-row">
             <button class="btn btn-primary" id="btnSaveAi">保存配置</button>
+            <button class="btn btn-primary-soft" id="btnDetectModel" type="button">自动检测可用模型</button>
             <button class="btn btn-ghost" id="btnClearAi">清空配置</button>
           </div>
           <div class="sync-log" id="aiTestLog"></div>

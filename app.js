@@ -74,7 +74,7 @@
   let extraBank = loadJson(BANK_KEY, []);
   let aiConfig = loadJson(AI_KEY, {
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.8-flash',
     apiKey: ''
   });
 
@@ -1385,38 +1385,160 @@
     }
   }
 
-  async function callAI(systemPrompt, userPrompt) {
-    if (!aiConfig.apiKey || !aiConfig.baseUrl || !aiConfig.model) {
-      throw new Error('请先到「题库与AI」页面填写 API Key 并保存。');
-    }
-    const base = aiConfig.baseUrl.replace(/\/+$/, '');
+  // 按版本号与免费层可用优先级排序候选 Gemini 文本模型
+  function rankGeminiModel(name) {
+    const n = String(name || '').toLowerCase();
+    let score = 0;
+    if (n.includes('flash-lite')) score += 400;
+    else if (n.includes('flash')) score += 380;
+    else if (n.includes('hydrogen') || n.includes('helium')) score += 350;
+    else if (n.includes('pro')) score += 150;
+    else score += 100;
 
-    // Gemini 原生接口格式
+    if (!/preview|exp|latest|thinking/.test(n)) score += 60;
+    if (/exp|latest/.test(n)) score -= 50;
+
+    const ver = n.match(/gemini-(\d+)(?:\.(\d+))?/);
+    if (ver) score += Number(ver[1]) * 10 + Number(ver[2] || 0);
+    return score;
+  }
+
+  async function listGeminiCandidates(apiKey) {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+    );
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`无法获取模型列表 (HTTP ${resp.status})：${txt.slice(0, 100)}`);
+    }
+    const data = await resp.json();
+    const list = (data.models || [])
+      .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map(m => (m.name || '').replace(/^models\//, ''))
+      .filter(name =>
+        name.startsWith('gemini-') &&
+        !/image|tts|audio|embedding|aqa|vision|robotics|computer-use|deep-research|veo|imagen|nano|gemma/i.test(name)
+      );
+    return Array.from(new Set(list)).sort((a, b) => rankGeminiModel(b) - rankGeminiModel(a));
+  }
+
+  async function invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, isProbe = false) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const body = {
+      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      generationConfig: { temperature: 0.4 }
+    };
+    if (systemPrompt) body.systemInstruction = { parts: [{ text: systemPrompt }] };
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!resp.ok) {
+      const raw = await resp.text().catch(() => '');
+      const err = new Error(`Gemini HTTP ${resp.status}`);
+      err.status = resp.status;
+      err.raw = raw;
+      throw err;
+    }
+    const data = await resp.json();
+    if (isProbe) {
+      if (Array.isArray(data.candidates) && data.candidates.length > 0) return 'OK';
+      throw new Error('探测响应异常');
+    }
+    const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+    if (!text) throw new Error('模型返回内容为空');
+    return text;
+  }
+
+  async function findWorkingGeminiModel(apiKey, preferredModel, onProgress, skipModel = null) {
+    const candidates = await listGeminiCandidates(apiKey);
+    if (!candidates.length) {
+      throw new Error('该 API Key 下未查到可用的 Gemini 文本模型。');
+    }
+    const ordered = [];
+    if (preferredModel && preferredModel !== skipModel && candidates.includes(preferredModel)) {
+      ordered.push(preferredModel);
+    }
+    candidates.forEach(c => {
+      if (c !== skipModel && !ordered.includes(c)) ordered.push(c);
+    });
+
+    const tested = [];
+    const maxTry = Math.min(ordered.length, 8);
+    for (let i = 0; i < maxTry; i++) {
+      const m = ordered[i];
+      if (onProgress) onProgress(`正在实测 (${i + 1}/${maxTry})：${m} ...`);
+      try {
+        await invokeGeminiNative(apiKey, m, '', 'Reply OK', true);
+        return { model: m, tested };
+      } catch (e) {
+        tested.push(`${m}(${e.status || 'ERR'})`);
+        if (e.status === 400 || e.status === 401 || e.status === 403) {
+          throw new Error(`API Key 或地区权限被拒绝 (HTTP ${e.status})，请检查密钥是否正确以及代理节点是否在美国/日本/新加坡。`);
+        }
+      }
+    }
+    throw new Error(
+      `已实测 ${maxTry} 个 Gemini 模型均不可用（${tested.join('、')}）。\n` +
+      `常见原因：当前账号免费配额受限（429 limit:0）或代理节点地区受限，可切到美/日/新节点后再点「自动检测可用模型」。`
+    );
+  }
+
+  async function callAI(systemPrompt, userPrompt) {
+    const apiKey = (aiConfig.apiKey || '').trim();
+    const base = (aiConfig.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').trim().replace(/\/+$/, '');
+    let model = (aiConfig.model || 'gemini-3.8-flash').trim();
+
+    if (!apiKey) {
+      throw new Error('请先到「设置 / 题库与AI」页面填写 API Key 并保存。');
+    }
+
+    // Google Gemini 原生接口：遇 404/429/503 自动重试并实测切换可用模型
     if (base.includes('generativelanguage.googleapis.com')) {
-      const url = `${base}/models/${encodeURIComponent(aiConfig.model)}:generateContent?key=${encodeURIComponent(aiConfig.apiKey)}`;
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }]
-        })
-      });
-      if (!resp.ok) throw new Error(`Gemini HTTP ${resp.status}`);
-      const data = await resp.json();
-      return data?.candidates?.[0]?.content?.parts?.[0]?.text || 'AI 未返回内容';
+      try {
+        return await invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, false);
+      } catch (e) {
+        if (e.status === 503 || e.status === 500 || e.status === 502 || e.status === 504) {
+          await new Promise(r => setTimeout(r, 1200));
+          try {
+            return await invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, false);
+          } catch (_) {
+            try {
+              const { model: backup } = await findWorkingGeminiModel(apiKey, null, null, model);
+              aiConfig.model = backup;
+              saveAiConfig();
+              if ($('aiModel')) $('aiModel').value = backup;
+              return await invokeGeminiNative(apiKey, backup, systemPrompt, userPrompt, false);
+            } catch (_) {
+              throw new Error('Google 服务器当前访问高峰拥挤（HTTP 503），请等 5 秒后再试。');
+            }
+          }
+        }
+        if (e.status === 404 || e.status === 429) {
+          const { model: working } = await findWorkingGeminiModel(apiKey, null, null, model);
+          model = working;
+          aiConfig.model = working;
+          saveAiConfig();
+          if ($('aiModel')) $('aiModel').value = working;
+          return await invokeGeminiNative(apiKey, working, systemPrompt, userPrompt, false);
+        }
+        throw new Error(`Gemini 调用失败 (HTTP ${e.status || '网络错误'})：${(e.raw || e.message || '').slice(0, 120)}`);
+      }
     }
 
     // OpenAI 兼容接口（DeepSeek / 通义千问 / 自定义）
+    if (!model) throw new Error('请填写模型名称（如 deepseek-chat 或 qwen-plus）。');
     const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     const resp = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${aiConfig.apiKey}`
+        'Authorization': `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        model: aiConfig.model,
+        model,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt }
@@ -1424,7 +1546,10 @@
         temperature: 0.4
       })
     });
-    if (!resp.ok) throw new Error(`API HTTP ${resp.status}`);
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`API HTTP ${resp.status}：${txt.slice(0, 120)}`);
+    }
     const data = await resp.json();
     return data?.choices?.[0]?.message?.content || 'AI 未返回内容';
   }
@@ -2085,7 +2210,7 @@
       const p = btn.dataset.preset;
       if (p === 'gemini') {
         $('aiBaseUrl').value = 'https://generativelanguage.googleapis.com/v1beta';
-        $('aiModel').value = 'gemini-2.5-flash';
+        $('aiModel').value = 'gemini-3.8-flash';
       } else if (p === 'deepseek') {
         $('aiBaseUrl').value = 'https://api.deepseek.com/v1';
         $('aiModel').value = 'deepseek-chat';
@@ -2104,6 +2229,45 @@
       saveAiConfig();
       $('aiTestLog').textContent = 'AI 配置已保存到本机浏览器（不上传任何服务器）。';
     });
+
+    if ($('btnDetectModel')) {
+      $('btnDetectModel').addEventListener('click', async () => {
+        const apiKey = $('aiApiKey').value.trim();
+        const baseUrl = $('aiBaseUrl').value.trim() || 'https://generativelanguage.googleapis.com/v1beta';
+        const preferred = $('aiModel').value.trim();
+        if (!apiKey) {
+          $('aiTestLog').textContent = '请先粘贴你的 API Key 再点检测。';
+          return;
+        }
+        const btn = $('btnDetectModel');
+        btn.disabled = true;
+        $('aiTestLog').textContent = '正在拉取模型列表并逐个实测可用性...';
+        try {
+          if (baseUrl.includes('generativelanguage.googleapis.com')) {
+            const { model: working } = await findWorkingGeminiModel(apiKey, preferred, msg => {
+              $('aiTestLog').textContent = msg;
+            });
+            $('aiBaseUrl').value = 'https://generativelanguage.googleapis.com/v1beta';
+            $('aiModel').value = working;
+            aiConfig = { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: working, apiKey };
+            saveAiConfig();
+            $('aiTestLog').textContent = `实测通过（200 OK）！已自动锁定并保存可用模型：${working}`;
+          } else {
+            // OpenAI 兼容接口连通性实测
+            const testModel = preferred || (baseUrl.includes('deepseek') ? 'deepseek-chat' : 'qwen-plus');
+            aiConfig = { baseUrl, model: testModel, apiKey };
+            const reply = await callAI('', '请只回复 OK');
+            $('aiModel').value = testModel;
+            saveAiConfig();
+            $('aiTestLog').textContent = `实测连通成功（${testModel}）：${String(reply).slice(0, 40)}`;
+          }
+        } catch (err) {
+          $('aiTestLog').textContent = err.message;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
 
     $('btnClearAi').addEventListener('click', () => {
       aiConfig = { baseUrl: '', model: '', apiKey: '' };
