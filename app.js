@@ -131,12 +131,18 @@
     }
   }
 
-  function saveState() {
+  function saveState(opts) {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+    if (!(opts && opts.skipSync) && window.SuiteCloudSync) {
+      window.SuiteCloudSync.notifyLocalChange();
+    }
   }
 
-  function saveExtraBank() {
+  function saveExtraBank(opts) {
     try { localStorage.setItem(BANK_KEY, JSON.stringify(extraBank)); } catch {}
+    if (!(opts && opts.skipSync) && window.SuiteCloudSync) {
+      window.SuiteCloudSync.notifyLocalChange();
+    }
   }
 
   function saveAiConfig() {
@@ -2474,6 +2480,72 @@
     updateStatsUI();
     renderCheatsheet();
     pickNextQuestion();
+
+    if (window.SuiteCloudSync) {
+      window.SuiteCloudSync.register({
+        appId: 'cpp',
+        appName: 'C/C++ 看代码 · 排错台',
+        fileName: 'cpp-drill-sync.json',
+        exportPayload(meta, H) {
+          const catC = {};
+          Object.keys(state.byCat || {}).forEach(c => {
+            const inf = state.byCat[c] || { right: 0, total: 0 };
+            catC[c + '_t'] = H.prepareLocalCounter(meta, 'cat_' + c + '_t', inf.total);
+            catC[c + '_r'] = H.prepareLocalCounter(meta, 'cat_' + c + '_r', inf.right);
+          });
+          return {
+            total: state.total,
+            right: state.right,
+            streak: state.streak,
+            _cntTotal: H.prepareLocalCounter(meta, 'total', state.total),
+            _cntRight: H.prepareLocalCounter(meta, 'right', state.right),
+            byCat: state.byCat || {},
+            _catCounters: catC,
+            solvedIds: state.solvedIds || [],
+            wrongIds: state.wrongIds || [],
+            _trWrong: H.prepareLocalListTrack(meta, 'wrong', state.wrongIds || [], x => x),
+            favIds: state.favIds || [],
+            _trFav: H.prepareLocalListTrack(meta, 'fav', state.favIds || [], x => x),
+            notes: state.notes || {},
+            extraBank: extraBank || []
+          };
+        },
+        importAndMerge(remote, meta, H) {
+          if (!remote || typeof remote !== 'object') return;
+          state.total = H.mergeCounter(meta, 'total', state.total, remote._cntTotal, remote.total);
+          state.right = Math.min(state.total, H.mergeCounter(meta, 'right', state.right, remote._cntRight, remote.right));
+          state.streak = Math.max(state.streak || 0, remote.streak || 0);
+          const allCats = new Set(Object.keys(state.byCat || {}).concat(Object.keys(remote.byCat || {})));
+          allCats.forEach(c => {
+            const loc = (state.byCat && state.byCat[c]) || { right: 0, total: 0 };
+            const rem = (remote.byCat && remote.byCat[c]) || { right: 0, total: 0 };
+            const rc = remote._catCounters || {};
+            const t = H.mergeCounter(meta, 'cat_' + c + '_t', loc.total, rc[c + '_t'], rem.total);
+            const r = Math.min(t, H.mergeCounter(meta, 'cat_' + c + '_r', loc.right, rc[c + '_r'], rem.right));
+            if (!state.byCat) state.byCat = {};
+            state.byCat[c] = { right: r, total: t };
+          });
+          state.solvedIds = Array.from(new Set((state.solvedIds || []).concat(remote.solvedIds || [])));
+          state.wrongIds = H.mergeTrackedList(meta, 'wrong', state.wrongIds || [], remote.wrongIds || [], remote._trWrong, x => x);
+          state.favIds = H.mergeTrackedList(meta, 'fav', state.favIds || [], remote.favIds || [], remote._trFav, x => x);
+          state.notes = Object.assign({}, remote.notes || {}, state.notes || {});
+          if (Array.isArray(remote.extraBank)) {
+            const seen = new Set(extraBank.map(q => q && q.id));
+            remote.extraBank.forEach(q => {
+              if (q && q.id && !seen.has(q.id)) {
+                extraBank.push(q);
+                seen.add(q.id);
+              }
+            });
+          }
+          saveState({ skipSync: true });
+          saveExtraBank({ skipSync: true });
+          updateStatsUI();
+          if (ui.view === 'review') renderReviewList();
+          if (typeof syncQuestionActionButtons === 'function') syncQuestionActionButtons();
+        }
+      });
+    }
 
     // 仅在 HTTP(S) 下注册 PWA Service Worker（单文件版或 file:// 不报错）
     if ('serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
