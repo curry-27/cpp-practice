@@ -111,6 +111,7 @@
     recentIds: [],
     history: [],
     historyPos: -1,
+    aiAbortCtrl: null,
     reviewListType: 'wrong',
     reviewCat: 'all',
     cheatTag: 'all',
@@ -627,6 +628,11 @@
   }
 
   function loadQuestion(q, opts) {
+    if (ui.aiAbortCtrl) {
+      try { ui.aiAbortCtrl.abort(); } catch {}
+      ui.aiAbortCtrl = null;
+      if ($('btnAiCancel')) $('btnAiCancel').classList.add('hidden');
+    }
     const fromHistory = opts && opts.fromHistory;
     if (!fromHistory && q) {
       if (ui.historyPos < ui.history.length - 1) {
@@ -1391,6 +1397,123 @@
     }
   }
 
+  // 带超时和可手动取消的 fetch，彻底解决“问 AI 一直加载卡死”
+  async function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort('TIMEOUT'), timeoutMs);
+    const onExtAbort = () => ctrl.abort('USER_CANCEL');
+    if (externalSignal) {
+      if (externalSignal.aborted) { clearTimeout(timer); ctrl.abort('USER_CANCEL'); }
+      else externalSignal.addEventListener('abort', onExtAbort, { once: true });
+    }
+    try {
+      return await fetch(url, Object.assign({}, options || {}, { signal: ctrl.signal }));
+    } catch (err) {
+      if (ctrl.signal.aborted) {
+        if (ctrl.signal.reason === 'USER_CANCEL') {
+          const e = new Error('已取消本次 AI 请求。');
+          e.cancelled = true;
+          throw e;
+        }
+        throw new Error(`请求超时（超过 ${Math.round(timeoutMs / 1000)} 秒未响应），请检查网络或代理节点后重试。`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExtAbort);
+    }
+  }
+
+  // 把 AI 返回的 Markdown / 代码块 / 残留 LaTeX 美化成干净 HTML，彻底消除“乱码感”
+  function renderAiReplyHtml(rawText) {
+    let text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+    if (!text) return '<p>AI 未返回内容，请重试。</p>';
+
+    // 先抽取围栏代码块 ```...```
+    const codeBlocks = [];
+    text = text.replace(/```[a-zA-Z0-9_+#-]*\n([\s\S]*?)```/g, (_, code) => {
+      const idx = codeBlocks.push(code.replace(/\n$/, '')) - 1;
+      return `\n@@CODEBLOCK_${idx}@@\n`;
+    });
+
+    function formatInline(str) {
+      // 去掉常见 LaTeX 符号（如 $2^{32}-1$、\times、\le、\ge、\neq）防止出现乱码
+      let s = str
+        .replace(/\$\$([^$]+)\$\$/g, '$1')
+        .replace(/\$([^$\n]{1,80})\$/g, '$1')
+        .replace(/\\times/g, '×')
+        .replace(/\\div/g, '÷')
+        .replace(/\\le(?:q)?\b/g, '≤')
+        .replace(/\\ge(?:q)?\b/g, '≥')
+        .replace(/\\ne(?:q)?\b/g, '≠')
+        .replace(/\\rightarrow|\\to\b/g, '→')
+        .replace(/\^\{([^}]+)\}/g, '^$1');
+
+      // 保护行内 `code`
+      const inlineCodes = [];
+      s = s.replace(/`([^`\n]+)`/g, (_, c) => {
+        const idx = inlineCodes.push(c) - 1;
+        return `\u0001IC${idx}\u0002`;
+      });
+
+      s = escHtml(s);
+      s = s.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>');
+      s = s.replace(/\u0001IC(\d+)\u0002/g, (_, i) => `<code>${escHtml(inlineCodes[Number(i)])}</code>`);
+      return s;
+    }
+
+    const lines = text.split('\n');
+    const htmlParts = [];
+    let inUl = false;
+    let inOl = false;
+
+    function closeLists() {
+      if (inUl) { htmlParts.push('</ul>'); inUl = false; }
+      if (inOl) { htmlParts.push('</ol>'); inOl = false; }
+    }
+
+    lines.forEach(line => {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        closeLists();
+        return;
+      }
+      const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
+      if (cbMatch) {
+        closeLists();
+        const rawCode = codeBlocks[Number(cbMatch[1])] || '';
+        const highlighted = rawCode.split('\n').map(l => highlightCppLine(l)).join('\n');
+        htmlParts.push(`<pre class="ai-code-block">${highlighted}</pre>`);
+        return;
+      }
+      const hMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+      if (hMatch) {
+        closeLists();
+        htmlParts.push(`<h4>${formatInline(hMatch[1])}</h4>`);
+        return;
+      }
+      const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        if (inOl) { htmlParts.push('</ol>'); inOl = false; }
+        if (!inUl) { htmlParts.push('<ul>'); inUl = true; }
+        htmlParts.push(`<li>${formatInline(ulMatch[1])}</li>`);
+        return;
+      }
+      const olMatch = trimmed.match(/^\d+[.)、]\s+(.+)$/);
+      if (olMatch) {
+        if (inUl) { htmlParts.push('</ul>'); inUl = false; }
+        if (!inOl) { htmlParts.push('<ol>'); inOl = true; }
+        htmlParts.push(`<li>${formatInline(olMatch[1])}</li>`);
+        return;
+      }
+      closeLists();
+      htmlParts.push(`<p>${formatInline(trimmed)}</p>`);
+    });
+    closeLists();
+    return htmlParts.join('');
+  }
+
   // 按版本号与免费层可用优先级排序候选 Gemini 文本模型
   function rankGeminiModel(name) {
     const n = String(name || '').toLowerCase();
@@ -1409,9 +1532,12 @@
     return score;
   }
 
-  async function listGeminiCandidates(apiKey) {
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+  async function listGeminiCandidates(apiKey, signal) {
+    const resp = await fetchWithTimeout(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      {},
+      12000,
+      signal
     );
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
@@ -1428,7 +1554,7 @@
     return Array.from(new Set(list)).sort((a, b) => rankGeminiModel(b) - rankGeminiModel(a));
   }
 
-  async function invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, isProbe = false) {
+  async function invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, isProbe = false, signal = null) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const body = {
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
@@ -1436,11 +1562,12 @@
     };
     if (systemPrompt) body.systemInstruction = { parts: [{ text: systemPrompt }] };
 
-    const resp = await fetch(endpoint, {
+    const resp = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    });
+    }, isProbe ? 10000 : 28000, signal);
+
     if (!resp.ok) {
       const raw = await resp.text().catch(() => '');
       const err = new Error(`Gemini HTTP ${resp.status}`);
@@ -1453,13 +1580,16 @@
       if (Array.isArray(data.candidates) && data.candidates.length > 0) return 'OK';
       throw new Error('探测响应异常');
     }
-    const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+    // 过滤掉思考型模型的 thought:true 内部推理片段，只取正式回答文本
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    const answerParts = parts.filter(p => !p.thought && typeof p.text === 'string');
+    const text = (answerParts.length ? answerParts : parts).map(p => p.text || '').join('');
     if (!text) throw new Error('模型返回内容为空');
     return text;
   }
 
-  async function findWorkingGeminiModel(apiKey, preferredModel, onProgress, skipModel = null) {
-    const candidates = await listGeminiCandidates(apiKey);
+  async function findWorkingGeminiModel(apiKey, preferredModel, onProgress, skipModel = null, signal = null) {
+    const candidates = await listGeminiCandidates(apiKey, signal);
     if (!candidates.length) {
       throw new Error('该 API Key 下未查到可用的 Gemini 文本模型。');
     }
@@ -1472,15 +1602,16 @@
     });
 
     const tested = [];
-    const maxTry = Math.min(ordered.length, 8);
+    const maxTry = Math.min(ordered.length, 6);
     for (let i = 0; i < maxTry; i++) {
       const m = ordered[i];
       if (onProgress) onProgress(`正在实测 (${i + 1}/${maxTry})：${m} ...`);
       try {
-        await invokeGeminiNative(apiKey, m, '', 'Reply OK', true);
+        await invokeGeminiNative(apiKey, m, '', 'Reply OK', true, signal);
         return { model: m, tested };
       } catch (e) {
-        tested.push(`${m}(${e.status || 'ERR'})`);
+        if (e.cancelled) throw e;
+        tested.push(`${m}(${e.status || '超时'})`);
         if (e.status === 400 || e.status === 401 || e.status === 403) {
           throw new Error(`API Key 或地区权限被拒绝 (HTTP ${e.status})，请检查密钥是否正确以及代理节点是否在美国/日本/新加坡。`);
         }
@@ -1492,7 +1623,8 @@
     );
   }
 
-  async function callAI(systemPrompt, userPrompt) {
+  async function callAI(systemPrompt, userPrompt, opts = {}) {
+    const { onStatus = null, signal = null } = opts;
     const apiKey = (aiConfig.apiKey || '').trim();
     const base = (aiConfig.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').trim().replace(/\/+$/, '');
     let model = (aiConfig.model || 'gemini-3.8-flash').trim();
@@ -1504,40 +1636,46 @@
     // Google Gemini 原生接口：遇 404/429/503 自动重试并实测切换可用模型
     if (base.includes('generativelanguage.googleapis.com')) {
       try {
-        return await invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, false);
+        return await invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, false, signal);
       } catch (e) {
+        if (e.cancelled) throw e;
         if (e.status === 503 || e.status === 500 || e.status === 502 || e.status === 504) {
-          await new Promise(r => setTimeout(r, 1200));
+          if (onStatus) onStatus('Google 服务器高峰拥挤（503），1 秒后自动重试...');
+          await new Promise(r => setTimeout(r, 1000));
           try {
-            return await invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, false);
+            return await invokeGeminiNative(apiKey, model, systemPrompt, userPrompt, false, signal);
           } catch (_) {
+            if (onStatus) onStatus('原模型仍拥挤，正在自动切换备用模型...');
             try {
-              const { model: backup } = await findWorkingGeminiModel(apiKey, null, null, model);
+              const { model: backup } = await findWorkingGeminiModel(apiKey, null, onStatus, model, signal);
               aiConfig.model = backup;
               saveAiConfig();
               if ($('aiModel')) $('aiModel').value = backup;
-              return await invokeGeminiNative(apiKey, backup, systemPrompt, userPrompt, false);
-            } catch (_) {
+              return await invokeGeminiNative(apiKey, backup, systemPrompt, userPrompt, false, signal);
+            } catch (e2) {
+              if (e2.cancelled) throw e2;
               throw new Error('Google 服务器当前访问高峰拥挤（HTTP 503），请等 5 秒后再试。');
             }
           }
         }
         if (e.status === 404 || e.status === 429) {
-          const { model: working } = await findWorkingGeminiModel(apiKey, null, null, model);
+          if (onStatus) onStatus(`当前模型 ${model} 返回 ${e.status}，正在自动检测可用模型...`);
+          const { model: working } = await findWorkingGeminiModel(apiKey, null, onStatus, model, signal);
           model = working;
           aiConfig.model = working;
           saveAiConfig();
           if ($('aiModel')) $('aiModel').value = working;
-          return await invokeGeminiNative(apiKey, working, systemPrompt, userPrompt, false);
+          if (onStatus) onStatus(`已切换至 ${working}，正在生成回答...`);
+          return await invokeGeminiNative(apiKey, working, systemPrompt, userPrompt, false, signal);
         }
-        throw new Error(`Gemini 调用失败 (HTTP ${e.status || '网络错误'})：${(e.raw || e.message || '').slice(0, 120)}`);
+        throw new Error(`Gemini 调用失败 (HTTP ${e.status || '网络/超时'})：${(e.raw || e.message || '').slice(0, 120)}`);
       }
     }
 
     // OpenAI 兼容接口（DeepSeek / 通义千问 / 自定义）
     if (!model) throw new Error('请填写模型名称（如 deepseek-chat 或 qwen-plus）。');
     const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
-    const resp = await fetch(endpoint, {
+    const resp = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1551,7 +1689,7 @@
         ],
         temperature: 0.4
       })
-    });
+    }, 28000, signal);
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
       throw new Error(`API HTTP ${resp.status}：${txt.slice(0, 120)}`);
@@ -1563,16 +1701,112 @@
   async function askAiAboutCurrent(customQuestion) {
     const q = ui.currentQ;
     if (!q) return;
+    if (ui.aiAbortCtrl) {
+      try { ui.aiAbortCtrl.abort(); } catch {}
+    }
+    const ctrl = new AbortController();
+    ui.aiAbortCtrl = ctrl;
+
     const box = $('aiReplyBox');
+    const btnAsk = $('btnAiAsk');
+    const btnExp = $('btnAiExplain');
+    const btnCancel = $('btnAiCancel');
     box.classList.remove('hidden');
-    box.textContent = 'AI 正在结合 Visual Studio 视角帮你拆解这题...';
+    box.innerHTML = '<p style="color:var(--muted);">AI 正在结合 Visual Studio 视角帮你拆解这题（最长 28 秒自动超时保护）...</p>';
+    btnAsk.disabled = true;
+    btnExp.disabled = true;
+    if (btnCancel) btnCancel.classList.remove('hidden');
+
     try {
-      const sys = '你是大一软件工程学生的 C/C++ 助教，讲人话、精炼、结合 Visual Studio 与内存原理，不废话。';
-      const usr = `题目：${q.prompt}\n代码：\n\`\`\`cpp\n${q.code}\n\`\`\`\n标准答案：${q.answerText || ''}\n学生追问：${customQuestion || '请用通俗大白话逐行讲清这道题的内存变化和最容易踩的坑。'}`;
-      const reply = await callAI(sys, usr);
-      box.textContent = reply;
+      const sys = '你是大一软件工程学生的 C/C++ 助教。请用简洁易懂的简体中文分条回答，结合 Visual Studio 与内存原理讲人话。注意：不要输出 LaTeX 数学公式（如 $2^{32}-1$ 请直接写 2^32 - 1），不要堆砌多余符号。';
+      const usr = `题目：${q.prompt}\n代码：\n\`\`\`cpp\n${q.code}\n\`\`\`\n标准答案：${q.answerText || ''}\n学生问题：${customQuestion || '请用通俗大白话逐行讲清这道题的内存变化和最容易踩的坑。'}`;
+      const reply = await callAI(sys, usr, {
+        signal: ctrl.signal,
+        onStatus: msg => {
+          box.innerHTML = `<p style="color:var(--muted);">${escHtml(msg)}</p>`;
+        }
+      });
+      box.innerHTML = renderAiReplyHtml(reply);
     } catch (err) {
-      box.textContent = `无法调用 AI：${err.message}`;
+      box.innerHTML = `<p style="color:var(--danger);">${escHtml(err.cancelled ? err.message : '无法调用 AI：' + err.message)}</p>`;
+    } finally {
+      if (ui.aiAbortCtrl === ctrl) ui.aiAbortCtrl = null;
+      btnAsk.disabled = false;
+      btnExp.disabled = false;
+      if (btnCancel) btnCancel.classList.add('hidden');
+    }
+  }
+
+  // 根据屏幕当前题「举一反三」生成 1 道同考点新变式题（未配 AI Key 或断网时自动本地变式兜底）
+  async function generateVariantForCurrent(triggerBtn) {
+    const cur = ui.currentQ;
+    if (!cur) return;
+    const cat = cur.cat;
+    const qLang = getQuestionLang(cur);
+    const qType = cur.type === 'bug' ? 'bug' : 'output';
+    const hasAiKey = !!(aiConfig.apiKey && aiConfig.apiKey.trim());
+
+    // 没配 AI Key 或处于断网状态：直接走本地同考点动态/未刷变式兜底
+    if (!hasAiKey || !navigator.onLine) {
+      if (window.CPP_DYNAMIC_GEN && qType !== 'bug') {
+        const dyn = window.CPP_DYNAMIC_GEN.generate(cat, qLang);
+        if (dyn) {
+          dyn.sub = `举一反三 · ${dyn.sub}`;
+          loadQuestion(dyn);
+          return;
+        }
+      }
+      pickSameCategoryQuestion();
+      return;
+    }
+
+    const oldLabel = triggerBtn ? triggerBtn.textContent : '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = '✨ 正在出举一反三变式题...';
+    }
+    try {
+      const sys = '你是严谨的 C/C++ 出题老师，严格只输出一个纯 JSON 对象（不是数组），不要输出 Markdown 代码块标记或多余解释。所有 C/C++ 代码必须在 Visual Studio x64 下编译通过且输出 100% 确定无未定义行为（除非 type 为 bug）。steps 不要写 LaTeX 公式。';
+      const usr = `请严格参考下面这道当前题目，出一道【同考点、但变量名/数值/场景全新】的举一反三变式题（语言保持 ${qLang === 'c' ? 'C 语言' : 'C++'}，题型保持 ${qType}）：
+原题考点：${cur.sub || CAT_LABELS[cat]}
+原题题干：${cur.prompt}
+原题代码：
+${cur.code}
+
+请只返回单个 JSON 对象，字段：
+{"lang":"${qLang}","cat":"${cat}","type":"${qType}","diff":"${cur.diff || '基础'}","sub":"举一反三：短考点","filename":"variant.${qLang === 'c' ? 'c' : 'cpp'}","prompt":"新题干","code":"带\\n的全新完整代码","bugLines":${qType === 'bug' ? '[4]' : 'null'},"vsSymptom":${qType === 'bug' ? '"VS报错现象"' : 'null'},"options":["选项A","选项B","选项C","选项D"],"answer":0,"answerText":"标准答案","hint":"不剧透提示","steps":["第1步...","第2步..."],"pitfall":"一句VS避坑提醒"}`;
+
+      const raw = await callAI(sys, usr);
+      const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
+      let parsed = JSON.parse(cleaned);
+      if (Array.isArray(parsed)) parsed = parsed[0];
+      if (!parsed || !parsed.code || !Array.isArray(parsed.options) || parsed.options.length < 2) {
+        throw new Error('AI 返回的变式题格式不完整');
+      }
+      const qObj = Object.assign({
+        id: `var_${Date.now()}`,
+        lang: qLang,
+        cat,
+        type: qType,
+        diff: cur.diff || '基础',
+        online: true,
+        aiGenerated: true
+      }, parsed);
+      if (qType === 'bug' && !Array.isArray(qObj.bugLines)) delete qObj.bugLines;
+      extraBank.unshift(qObj);
+      saveExtraBank();
+      updateStatsUI();
+      exitDrillQueue();
+      loadQuestion(qObj);
+    } catch (err) {
+      // 出错时友好提示并可选本地同考点变式兜底
+      const useLocal = confirm(`AI 举一反三失败（${err.message}）。\n\n是否立刻切一道本地同专题的题继续巩固？`);
+      if (useLocal) pickSameCategoryQuestion();
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = oldLabel;
+      }
     }
   }
 
@@ -2057,6 +2291,19 @@
       const txt = $('aiAskInput').value.trim();
       askAiAboutCurrent(txt || '请通俗解释本题最关键的一步');
     });
+    if ($('btnAiCancel')) {
+      $('btnAiCancel').addEventListener('click', () => {
+        if (ui.aiAbortCtrl) {
+          try { ui.aiAbortCtrl.abort(); } catch {}
+        }
+      });
+    }
+    if ($('btnAiVariant')) {
+      $('btnAiVariant').addEventListener('click', () => generateVariantForCurrent($('btnAiVariant')));
+    }
+    if ($('btnSolutionVariant')) {
+      $('btnSolutionVariant').addEventListener('click', () => generateVariantForCurrent($('btnSolutionVariant')));
+    }
 
     $('btnAiNew').addEventListener('click', async () => {
       const btn = $('btnAiNew');

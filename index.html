@@ -153,6 +153,7 @@
               <button class="action-chip" id="btnToggleWrong" title="手动加入或移出错题本">+ 错题本</button>
               <button class="action-chip" id="btnFav">☆ 收藏</button>
               <button class="action-chip" id="btnHint">提示 (H)</button>
+              <button class="action-chip chip-ai" id="btnAiVariant" title="根据屏幕上这道题的考点，马上出一道新的变式题举一反三">✨ 举一反三</button>
               <button class="action-chip chip-ai" id="btnAiNew">AI 出新题</button>
             </div>
           </div>
@@ -243,8 +244,9 @@
               <button class="btn btn-danger" id="btnMarkWrong">翻车了（记错题本）</button>
             </div>
 
-            <!-- 同专题趁热再练快捷入口 -->
+            <!-- 同专题趁热再练 & 举一反三快捷入口 -->
             <div class="same-cat-row">
+              <button class="btn btn-primary" id="btnSolutionVariant" type="button">✨ 根据这题举一反三</button>
               <button class="btn btn-primary-soft" id="btnSameCatNext" type="button">🎯 同专题再练一题</button>
             </div>
           </div>
@@ -259,6 +261,7 @@
               <input type="text" id="aiAskInput" class="text-input" placeholder="哪一行没看懂？直接问 AI..." />
               <button class="btn btn-primary-soft" id="btnAiAsk">问 AI</button>
               <button class="btn btn-primary" id="btnAiExplain">AI 讲透这题</button>
+              <button class="btn btn-ghost hidden" id="btnAiCancel" type="button">取消</button>
             </div>
             <div class="ai-reply-box hidden" id="aiReplyBox"></div>
           </div>
