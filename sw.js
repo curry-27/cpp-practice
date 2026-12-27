@@ -1,5 +1,5 @@
 // C/C++ 看代码与排错 · PWA 离线缓存服务（缓存秒开 + 后台静默更新，专治校园网/流量卡顿）
-const CACHE_NAME = 'cpp-drill-pwa-v9';
+const CACHE_NAME = 'cpp-drill-pwa-v10';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -31,7 +31,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k.startsWith('cpp-drill-pwa-v') && k !== CACHE_NAME).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

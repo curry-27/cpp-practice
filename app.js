@@ -133,14 +133,16 @@
   }
 
   function saveState(opts) {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+    catch (e) { alert('进度保存失败，请导出备份并检查浏览器空间'); throw e; }
     if (!(opts && opts.skipSync) && window.SuiteCloudSync) {
       window.SuiteCloudSync.notifyLocalChange();
     }
   }
 
   function saveExtraBank(opts) {
-    try { localStorage.setItem(BANK_KEY, JSON.stringify(extraBank)); } catch {}
+    try { localStorage.setItem(BANK_KEY, JSON.stringify(extraBank)); }
+    catch (e) { alert('进度保存失败，请导出备份并检查浏览器空间'); throw e; }
     if (!(opts && opts.skipSync) && window.SuiteCloudSync) {
       window.SuiteCloudSync.notifyLocalChange();
     }
@@ -449,16 +451,16 @@
     updateQueueBanner();
   }
 
-  function startDrillQueueFromReview() {
-    const items = getCurrentReviewItems();
+  function startDrillQueueFromReview(batch) {
+    const items = Array.isArray(batch) ? batch : getCurrentReviewItems();
     if (!items.length) {
       alert('当前列表为空，还没有可连刷的题目！');
       return;
     }
     const labelMap = { wrong: '错题清零连刷', fav: '收藏夹连刷', custom: '自录题连刷' };
     ui.drillQueue = {
-      sourceType: ui.reviewListType,
-      label: labelMap[ui.reviewListType] || '专题连刷',
+      sourceType: Array.isArray(batch) ? 'wrong' : ui.reviewListType,
+      label: Array.isArray(batch) ? '到期错题' : labelMap[ui.reviewListType] || '专题连刷',
       ids: items.map(q => q.id),
       idx: 0
     };
@@ -614,9 +616,23 @@
     }
     pickNextQuestion();
   }
+  function validChoice(q) {
+    if (!Array.isArray(q?.options) || q.options.length < 2 || q.options.length > 4) return false;
+    const opts = q.options.map(t => String(t ?? '').trim());
+    if (!opts.every(Boolean) || new Set(opts).size !== opts.length ||
+        !Number.isInteger(q.answer) || !opts[q.answer]) return false;
+    const match = opts.indexOf(String(q.answerText ?? '').trim());
+    return match < 0 || match === q.answer;
+  }
+
   function prepareDisplayOptions(q) {
-    const rawOpts = q.options || [];
-    if (q.noShuffle || rawOpts.length < 2) {
+    if (!validChoice(q)) {
+      ui.displayOpts = [];
+      ui.displayAnswer = -1;
+      return;
+    }
+    const rawOpts = q.options;
+    if (q.noShuffle) {
       ui.displayOpts = rawOpts.slice();
       ui.displayAnswer = q.answer;
       return;
@@ -648,6 +664,7 @@
 
     ui.currentQ = q;
     ui.answered = false;
+    ui.graded = false;
     ui.lastAnswerRight = false;
     ui.pickedBugLine = null;
     ui.symptomVisible = true;
@@ -782,7 +799,32 @@
     $('btnFav').classList.toggle('active', isFav);
   }
 
+  function dueIds() {
+    const plans = state.reviews || {};
+    const due = id => plans[id]?.due || 0;
+    return state.wrongIds.filter(id => due(id) <= Date.now() && findQuestionById(id))
+      .sort((a, b) => due(a) - due(b));
+  }
+
+  function updateDueCount() {
+    const btn = $('btnDue');
+    if (!btn) return;
+    const count = dueIds().length;
+    btn.textContent = '复习到期错题（' + count + '）';
+    btn.disabled = !count;
+  }
+
+  function planReview(id, correct) {
+    const plans = state.reviews ||= {};
+    const gaps = [10, 1440, 4320, 10080, 21600, 43200];
+    const level = correct ? Math.min((plans[id]?.level || 0) + 1, gaps.length - 1) : 0;
+    const at = Date.now();
+    plans[id] = { level, at, due: at + gaps[level] * 60000 };
+  }
+
   function recordResult(q, isCorrect) {
+    state.streakAt = Date.now();
+    if (!isCorrect || state.wrongIds.includes(q.id)) planReview(q.id, isCorrect);
     ui.lastAnswerRight = !!isCorrect;
     state.total += 1;
     if (!Array.isArray(state.solvedIds)) state.solvedIds = [];
@@ -812,6 +854,7 @@
     if (ui.answered || !ui.currentQ) return;
     ui.answered = true;
     const q = ui.currentQ;
+    ui.graded = true;
     const isCorrect = selectedIdx === ui.displayAnswer;
 
     // 选项上色
@@ -1005,7 +1048,7 @@
     const minutes = count <= 5 ? 8 : (count <= 10 ? 15 : 25);
 
     let pool = getAllQuestions().filter(q => {
-      if (!Array.isArray(q.options) || q.options.length < 2) return false;
+      if (!validChoice(q)) return false;
       if (cat === 'all') return true;
       if (cat === 'lang_c') return getQuestionLang(q) === 'c';
       if (cat === 'lang_cpp') return getQuestionLang(q) === 'cpp';
@@ -1130,6 +1173,7 @@
     if (!ui.exam) return;
     if (ui.exam.timerId) clearInterval(ui.exam.timerId);
     const items = ui.exam.items;
+    ui.exam = null;
     let rightCnt = 0;
 
     const breakdownHtml = items.map((it, idx) => {
@@ -1179,6 +1223,7 @@
   }
 
   function renderReviewList() {
+    updateDueCount();
     const listEl = $('reviewList');
     const items = getCurrentReviewItems();
 
@@ -1380,7 +1425,7 @@
       let added = 0;
       const existIds = new Set(getAllQuestions().map(q => q.id));
       arr.forEach(item => {
-        if (item && item.id && item.code && Array.isArray(item.options) && !existIds.has(item.id)) {
+        if (item && item.id && item.code && validChoice(item) && !existIds.has(item.id)) {
           extraBank.unshift(Object.assign({ online: true }, item));
           existIds.add(item.id);
           added++;
@@ -1780,7 +1825,7 @@ ${cur.code}
       const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
       let parsed = JSON.parse(cleaned);
       if (Array.isArray(parsed)) parsed = parsed[0];
-      if (!parsed || !parsed.code || !Array.isArray(parsed.options) || parsed.options.length < 2) {
+      if (!parsed || !parsed.code || !validChoice(parsed)) {
         throw new Error('AI 返回的变式题格式不完整');
       }
       const qObj = Object.assign({
@@ -1792,6 +1837,7 @@ ${cur.code}
         online: true,
         aiGenerated: true
       }, parsed);
+      if (!qObj.id || findQuestionById(qObj.id)) qObj.id = 'var_' + Date.now();
       if (qType === 'bug' && !Array.isArray(qObj.bugLines)) delete qObj.bugLines;
       extraBank.unshift(qObj);
       saveExtraBank();
@@ -1823,7 +1869,7 @@ ${cur.code}
     if (!Array.isArray(arr) || !arr.length) throw new Error('AI 返回格式不是有效题目数组');
     const added = [];
     arr.forEach((item, idx) => {
-      if (item && item.code && Array.isArray(item.options) && item.options.length >= 2) {
+      if (item && item.code && item.prompt && validChoice(item)) {
         const qObj = Object.assign({
           id: `ai_${Date.now()}_${idx}`,
           cat,
@@ -1832,6 +1878,7 @@ ${cur.code}
           online: true,
           aiGenerated: true
         }, item);
+        if (!qObj.id || findQuestionById(qObj.id)) qObj.id = 'ai_' + Date.now() + '_' + idx;
         extraBank.unshift(qObj);
         added.push(qObj);
       }
@@ -1927,7 +1974,7 @@ ${cur.code}
 
     arr.forEach((item, idx) => {
       const isCard = item && item.type === 'card';
-      const hasOpts = item && Array.isArray(item.options) && item.options.length >= 2;
+      const hasOpts = validChoice(item);
       if (!item || !item.prompt || !item.code || (!isCard && !hasOpts) || (isCard && !item.answerText)) {
         skipped++;
         return;
@@ -1983,9 +2030,13 @@ ${cur.code}
     const prompt = $('newQPrompt').value.trim();
     const code = $('newQCode').value.replace(/\r\n/g, '\n').trim();
     const ansText = $('newQAnsText').value.trim();
-    const opts = type === 'card'
-      ? []
-      : [0, 1, 2, 3].map(i => $(`newQOpt${i}`).value.trim()).filter(Boolean);
+    const fields = [0, 1, 2, 3].map(i => $('newQOpt' + i).value.trim());
+    const selected = Number($('newQCorrect').value);
+    const opts = type === 'card' ? [] : fields.filter(Boolean);
+    const ansIdx = fields.slice(0, selected).filter(Boolean).length;
+    if (type !== 'card' && (!fields[selected] || !validChoice({ options: opts, answer: ansIdx, answerText: ansText }))) {
+      return alert('请填写至少两个不同选项，并确保所选答案非空且与标准答案一致。');
+    }
 
     if (type === 'card') {
       if (!prompt || !code || !ansText) {
@@ -1997,7 +2048,6 @@ ${cur.code}
       return;
     }
 
-    const ansIdx = opts.length ? Math.min(parseInt($('newQCorrect').value, 10) || 0, opts.length - 1) : 0;
     const bugLines = type === 'bug'
       ? $('newQBugLine').value.split(/[,，\s]+/).map(s => parseInt(s, 10)).filter(n => n > 0)
       : undefined;
@@ -2016,7 +2066,7 @@ ${cur.code}
       bugLines: bugLines && bugLines.length ? bugLines : undefined,
       vsSymptom: type === 'bug' ? ($('newQSymptom').value.trim() || 'Visual Studio 编译或运行异常') : undefined,
       options: opts,
-      answer: ansIdx,
+      answer: type === 'card' ? 0 : ansIdx,
       answerText: ansText || (opts[ansIdx] || ''),
       steps,
       pitfall: $('newQPitfall').value.trim() || '已收录为个人错题，考前多翻看。',
@@ -2057,6 +2107,12 @@ ${cur.code}
 
   // ==================== 事件绑定 ====================
   function bindEvents() {
+    setInterval(() => { if (ui.view === 'review') updateDueCount(); }, 30000);
+    if ($('btnDue')) $('btnDue').onclick = () => {
+      const ids = dueIds();
+      if (!ids.length) return updateDueCount();
+      startDrillQueueFromReview(ids.map(findQuestionById));
+    };
     // 顶部 & 手机底部导航
     document.querySelectorAll('.main-tab, .m-tab').forEach(btn => {
       btn.addEventListener('click', () => switchView(btn.dataset.view));
@@ -2260,7 +2316,8 @@ ${cur.code}
     });
 
     $('btnMarkRight').addEventListener('click', () => {
-      if (!ui.currentQ) return;
+      if (!ui.currentQ || ui.graded) return;
+      ui.graded = true;
       recordResult(ui.currentQ, true);
       $('selfJudge').classList.add('hidden');
       $('resultBanner').className = 'result-banner ok';
@@ -2268,7 +2325,8 @@ ${cur.code}
     });
 
     $('btnMarkWrong').addEventListener('click', () => {
-      if (!ui.currentQ) return;
+      if (!ui.currentQ || ui.graded) return;
+      ui.graded = true;
       recordResult(ui.currentQ, false);
       $('selfJudge').classList.add('hidden');
       $('resultBanner').className = 'result-banner bad';
@@ -2279,6 +2337,7 @@ ${cur.code}
     $('btnSaveNote').addEventListener('click', () => {
       if (!ui.currentQ) return;
       upsertDynamicToExtra(ui.currentQ);
+      (state.noteTimes ||= {})[ui.currentQ.id] = Date.now();
       state.notes[ui.currentQ.id] = $('noteInput').value.trim();
       saveState();
       const btn = $('btnSaveNote');
@@ -2586,7 +2645,7 @@ ${cur.code}
     });
     $('btnResetStats').addEventListener('click', () => {
       if (!confirm('只重置做题统计与专题进度（保留错题本、收藏和自定义题），确定吗？')) return;
-      state.total = 0; state.right = 0; state.streak = 0; state.byCat = {}; state.solvedIds = [];
+      state.streakAt = Date.now(); state.total = 0; state.right = 0; state.streak = 0; state.byCat = {}; state.solvedIds = [];
       saveState();
       updateStatsUI();
     });
@@ -2744,6 +2803,8 @@ ${cur.code}
             total: state.total,
             right: state.right,
             streak: state.streak,
+            streakAt: state.streakAt || 0,
+            reviews: state.reviews || {},
             _cntTotal: H.prepareLocalCounter(meta, 'total', state.total),
             _cntRight: H.prepareLocalCounter(meta, 'right', state.right),
             byCat: state.byCat || {},
@@ -2754,6 +2815,7 @@ ${cur.code}
             favIds: state.favIds || [],
             _trFav: H.prepareLocalListTrack(meta, 'fav', state.favIds || [], x => x),
             notes: state.notes || {},
+            noteTimes: state.noteTimes || {},
             extraBank: extraBank || []
           };
         },
@@ -2761,7 +2823,15 @@ ${cur.code}
           if (!remote || typeof remote !== 'object') return;
           state.total = H.mergeCounter(meta, 'total', state.total, remote._cntTotal, remote.total);
           state.right = Math.min(state.total, H.mergeCounter(meta, 'right', state.right, remote._cntRight, remote.right));
-          state.streak = Math.max(state.streak || 0, remote.streak || 0);
+          if ((remote.streakAt || 0) > (state.streakAt || 0) ||
+              (!remote.streakAt && !state.streakAt && !state.streak && remote.streak)) {
+            state.streak = remote.streak || 0;
+            state.streakAt = remote.streakAt || 0;
+          }
+          const plans = state.reviews ||= {};
+          for (const [id, plan] of Object.entries(remote.reviews || {})) {
+            if (plan?.at > (plans[id]?.at || 0)) plans[id] = plan;
+          }
           const allCats = new Set(Object.keys(state.byCat || {}).concat(Object.keys(remote.byCat || {})));
           allCats.forEach(c => {
             const loc = (state.byCat && state.byCat[c]) || { right: 0, total: 0 };
@@ -2775,7 +2845,17 @@ ${cur.code}
           state.solvedIds = Array.from(new Set((state.solvedIds || []).concat(remote.solvedIds || [])));
           state.wrongIds = H.mergeTrackedList(meta, 'wrong', state.wrongIds || [], remote.wrongIds || [], remote._trWrong, x => x);
           state.favIds = H.mergeTrackedList(meta, 'fav', state.favIds || [], remote.favIds || [], remote._trFav, x => x);
-          state.notes = Object.assign({}, remote.notes || {}, state.notes || {});
+          state.noteTimes ||= {};
+          for (const [id, text] of Object.entries(remote.notes || {})) {
+            const at = remote.noteTimes?.[id] || 0;
+            if (!Object.hasOwn(state.notes, id) || at > (state.noteTimes[id] || 0)) {
+              if (ui.currentQ?.id === id && $('noteInput').value === (state.notes[id] || '')) {
+                $('noteInput').value = text;
+              }
+              state.notes[id] = text;
+              state.noteTimes[id] = at;
+            }
+          }
           if (Array.isArray(remote.extraBank)) {
             const seen = new Set(extraBank.map(q => q && q.id));
             remote.extraBank.forEach(q => {
