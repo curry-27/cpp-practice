@@ -1,5 +1,5 @@
 // C/C++ 看代码与排错 · PWA 离线缓存服务（缓存秒开 + 后台静默更新，专治校园网/流量卡顿）
-const CACHE_NAME = 'cpp-drill-pwa-v13';
+const CACHE_NAME = 'cpp-drill-pwa-v14';
 const CORE_ASSETS = [
   './study.js',
   './study.css',

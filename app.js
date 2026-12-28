@@ -1113,35 +1113,25 @@
       };
     });
 
-    if (ui.exam && ui.exam.timerId) clearInterval(ui.exam.timerId);
     ui.exam = {
       items,
       index: 0,
       remainSec: minutes * 60,
-      timerId: null
     };
 
+    resumePaper();
+  }
+
+  function resumePaper(deadline) {
     $('examSetupCard').classList.add('hidden');
     $('examResultCard').classList.add('hidden');
     $('examRunningCard').classList.remove('hidden');
-
     renderExamQuestion();
-    updateExamTimerText();
-    ui.exam.timerId = setInterval(() => {
-      ui.exam.remainSec -= 1;
-      updateExamTimerText();
-      if (ui.exam.remainSec <= 0) submitExam();
-    }, 1000);
-  }
-
-  function updateExamTimerText() {
-    const s = Math.max(0, ui.exam.remainSec);
-    const mm = String(Math.floor(s / 60)).padStart(2, '0');
-    const ss = String(s % 60).padStart(2, '0');
-    $('examTimer').textContent = `${mm}:${ss}`;
+    Study.exam.run(ui.exam, ui.exam.remainSec, submitExam, deadline);
   }
 
   function renderExamQuestion() {
+    Study.exam.save();
     const ex = ui.exam;
     const item = ex.items[ex.index];
     const q = item.q;
@@ -1173,6 +1163,7 @@
       }
       btn.innerHTML = `<span class="option-key">${keys[idx]}</span><span class="option-text">${escHtml(optText)}</span>`;
       btn.addEventListener('click', () => {
+        if (!Study.exam.canAnswer()) return;
         item.picked = idx;
         renderExamQuestion();
       });
@@ -1200,7 +1191,7 @@
 
   function submitExam() {
     if (!ui.exam) return;
-    if (ui.exam.timerId) clearInterval(ui.exam.timerId);
+    Study.exam.stop();
     const items = ui.exam.items;
     ui.exam = null;
     let rightCnt = 0;
@@ -2365,6 +2356,8 @@ ${cur.code}
     // 键盘快捷键
     document.addEventListener('keydown', e => {
       if (ui.view !== 'practice') return;
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.key === 'Enter' && e.target.closest('button, a, summary, [contenteditable]')) return;
       if (!$('addQModal').classList.contains('hidden')) return;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
       if (['1', '2', '3', '4'].includes(e.key) && ui.mode === 'choice' && !ui.answered && ui.currentQ && ui.currentQ.type !== 'card' && ui.displayOpts.length >= 2) {
@@ -2829,6 +2822,12 @@ ${cur.code}
     if ('serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
+    const savedExam = Study.exam.restore();
+    if (savedExam) {
+      ui.exam = savedExam.paper;
+      switchView('exam');
+      resumePaper(savedExam.deadline);
+    }
   }
 
   document.addEventListener('DOMContentLoaded', init);
@@ -2845,7 +2844,7 @@ ${cur.code}
       return;
     }
     const button = e.target.closest('button');
-    last = button && /^(btnSubmitExam|btnQuitExam|btnSubmitQuiz|btnQuizNext|btnNextQ|btnNextWord|btnNext|btnStartQuiz|btnStartExam|btnRevealSelf|btnRevealAnswer)$/.test(button.id)
+    last = button && /^(btnSubmitExam|btnQuitExam|btnSubmitQuiz|btnQuizNext|btnExamNext|btnNextQ|btnNextWord|btnNext|btnStartQuiz|btnStartExam|btnRevealSelf|btnRevealAnswer)$/.test(button.id)
       ? { time: e.timeStamp, x: e.clientX, y: e.clientY } : null;
   }, true);
 })();
