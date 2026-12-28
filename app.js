@@ -506,6 +506,7 @@
   // ==================== 选题与刷题渲染 ====================
   function getFilteredPool() {
     return getAllQuestions().filter(q => {
+      if (referenceOnly(q)) return false;
       if (ui.lang !== 'all' && getQuestionLang(q) !== ui.lang) return false;
       if (ui.cat !== 'all' && q.cat !== ui.cat) return false;
       if (ui.qtype !== 'all' && q.type !== ui.qtype) return false;
@@ -583,7 +584,7 @@
     const targetCat = cur.cat;
     const targetLang = getQuestionLang(cur);
     const all = getAllQuestions().filter(q =>
-      q.cat === targetCat &&
+      !referenceOnly(q) && q.cat === targetCat &&
       q.id !== cur.id &&
       (targetCat !== 'vs_bug' || ui.lang === 'all' || getQuestionLang(q) === targetLang)
     );
@@ -616,6 +617,10 @@
     }
     pickNextQuestion();
   }
+  function referenceOnly(q) {
+    return !!q?.aiGenerated || /^(ai|var)_/.test(q?.id);
+  }
+
   function validChoice(q) {
     if (!Array.isArray(q?.options) || q.options.length < 2 || q.options.length > 4) return false;
     const opts = q.options.map(t => String(t ?? '').trim());
@@ -643,6 +648,7 @@
     ui.displayAnswer = shuffled.findIndex(item => item.isRight);
   }
 
+  const gradedAttempts = new WeakMap();
   function loadQuestion(q, opts) {
     if (ui.aiAbortCtrl) {
       try { ui.aiAbortCtrl.abort(); } catch {}
@@ -650,6 +656,7 @@
       if ($('btnAiCancel')) $('btnAiCancel').classList.add('hidden');
     }
     const fromHistory = opts && opts.fromHistory;
+    if (!fromHistory && q) q = { ...q };
     if (!fromHistory && q) {
       if (ui.historyPos < ui.history.length - 1) {
         ui.history = ui.history.slice(0, ui.historyPos + 1);
@@ -686,7 +693,7 @@
     $('qOnlineTag').classList.toggle('hidden', !(q.custom || q.online));
 
     // 题干
-    $('qPrompt').textContent = q.prompt;
+    $('qPrompt').textContent = (referenceOnly(q) ? '【AI 参考题 · 不计分】' : '') + q.prompt;
 
     // VS 报错线索
     const hasSymptom = q.type === 'bug' && q.vsSymptom;
@@ -739,6 +746,13 @@
 
     // 选项或手算区
     renderAnswerInputArea();
+    if (gradedAttempts.has(q)) {
+      ui.answered = ui.graded = true;
+      $('optionsArea').classList.add('hidden');
+      $('selfArea').classList.add('hidden');
+      if (q.type === 'bug') renderCurrentCode();
+      showSolutionPanel(q, 'neutral', gradedAttempts.get(q) ? '已作答正确 · 回看不重复计分' : '已作答有误 · 回看不重复计分', false);
+    }
   }
 
   function renderCurrentCode() {
@@ -824,6 +838,7 @@
   }
 
   function recordResult(q, isCorrect, exam = false) {
+    if (!exam) gradedAttempts.set(q, isCorrect);
     const practiceLog = !exam && globalThis.Study;
     if (practiceLog && q) practiceLog.record(q, isCorrect);
     const guessed = practiceLog && ['纯猜','提示','犹豫'].includes(practiceLog.confidence);
@@ -859,6 +874,7 @@
   }
 
   function handleChoiceSelect(selectedIdx) {
+    if (!Number.isInteger(selectedIdx) || selectedIdx < 0 || selectedIdx >= ui.displayOpts.length) return;
     if (ui.answered || !ui.currentQ) return;
     ui.answered = true;
     const q = ui.currentQ;
@@ -891,11 +907,16 @@
       }
     }
 
-    recordResult(q, isCorrect);
+    if (!referenceOnly(q)) recordResult(q, isCorrect);
     showSolutionPanel(q, isCorrect ? 'ok' : 'bad', bannerText, false);
   }
 
   function showSolutionPanel(q, bannerType, bannerText, showSelfJudge) {
+    if (referenceOnly(q)) {
+      bannerText = 'AI 参考题 · 答案未经核验，不计分、不自动收错题';
+      bannerType = 'info';
+      showSelfJudge = false;
+    }
     const banner = $('resultBanner');
     banner.className = `result-banner ${bannerType}`;
     banner.textContent = bannerText;
@@ -1056,7 +1077,7 @@
     const minutes = count <= 5 ? 8 : (count <= 10 ? 15 : 25);
 
     let pool = getAllQuestions().filter(q => {
-      if (!validChoice(q)) return false;
+      if (referenceOnly(q) || !validChoice(q)) return false;
       if (cat === 'all') return true;
       if (cat === 'lang_c') return getQuestionLang(q) === 'c';
       if (cat === 'lang_cpp') return getQuestionLang(q) === 'cpp';
@@ -1187,13 +1208,13 @@
     const breakdownHtml = items.map((it, idx) => {
       const ok = it.picked === it.ans;
       if (ok) rightCnt += 1;
-      recordResult(it.q, ok, true);
+      if (it.picked != null) recordResult(it.q, ok, true);
       const userChoice = it.picked === null ? '未作答' : it.opts[it.picked];
       const rightChoice = it.opts[it.ans];
       return `<div class="breakdown-item">
         <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
           <strong>第 ${idx + 1} 题 · ${escHtml(it.q.sub || CAT_LABELS[it.q.cat])}</strong>
-          <span class="badge ${ok ? 'badge-primary' : 'badge-bug'}">${ok ? '✓ 正确' : '✕ 错误（已收错题本）'}</span>
+          <span class="badge ${ok ? 'badge-primary' : 'badge-bug'}">${ok ? '✓ 正确' : it.picked == null ? '未作答' : '✕ 错误（已收错题本）'}</span>
         </div>
         <div style="font-size:13.5px;margin-bottom:4px;">你的选择：${escHtml(userChoice)}</div>
         ${ok ? '' : `<div style="font-size:13.5px;color:var(--success);margin-bottom:4px;">正确答案：${escHtml(rightChoice)}</div>`}
@@ -1203,8 +1224,8 @@
 
     const score = Math.round((rightCnt / items.length) * 100);
     $('examScoreNum').textContent = String(score);
-    $('examScoreTitle').textContent = score >= 85 ? '稳扎稳打，状态很棒！' : (score >= 60 ? '基础过关，把错题顺手清掉！' : '错题已收进错题本，针对薄弱点刷两轮就起来了！');
-    $('examScoreSub').textContent = `共 ${items.length} 题，答对 ${rightCnt} 题，答错 ${items.length - rightCnt} 题。`;
+    $('examScoreTitle').textContent = score >= 85 ? '稳扎稳打，状态很棒！' : (score >= 60 ? '基础过关，把错题顺手清掉！' : '建议对照解析复习未得分的题目');
+    $('examScoreSub').textContent = `共 ${items.length} 题，答对 ${rightCnt} 题，未作答 ${items.filter(it => it.picked == null).length} 题。`;
     $('examBreakdown').innerHTML = breakdownHtml;
 
     $('examRunningCard').classList.add('hidden');
@@ -1756,7 +1777,7 @@ ${cur.code}
         diff: cur.diff || '基础',
         online: true,
         aiGenerated: true
-      }, parsed);
+      }, parsed, { aiGenerated: true });
       if (!qObj.id || findQuestionById(qObj.id)) qObj.id = 'var_' + Date.now();
       if (qType === 'bug' && !Array.isArray(qObj.bugLines)) delete qObj.bugLines;
       extraBank.unshift(qObj);
@@ -1797,7 +1818,7 @@ ${cur.code}
           diff: item.diff || '基础',
           online: true,
           aiGenerated: true
-        }, item);
+        }, item, { aiGenerated: true });
         if (!qObj.id || findQuestionById(qObj.id)) qObj.id = 'ai_' + Date.now() + '_' + idx;
         extraBank.unshift(qObj);
         added.push(qObj);
@@ -2811,4 +2832,20 @@ ${cur.code}
   }
 
   document.addEventListener('DOMContentLoaded', init);
+})();
+
+// 交卷或换题时布局会立即移动，避免第二下误点新出现的控件。保留键盘操作和双指缩放。
+(() => {
+  let last = null;
+  document.addEventListener('click', e => {
+    if (!e.detail) return;
+    if (last && e.timeStamp - last.time < 350 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 24) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    const button = e.target.closest('button');
+    last = button && /^(btnSubmitExam|btnQuitExam|btnSubmitQuiz|btnQuizNext|btnNextQ|btnNextWord|btnNext|btnStartQuiz|btnStartExam|btnRevealSelf|btnRevealAnswer)$/.test(button.id)
+      ? { time: e.timeStamp, x: e.clientX, y: e.clientY } : null;
+  }, true);
 })();

@@ -752,6 +752,7 @@ int main() {
       prompt: '观察优先队列的声明方式，连续取堆顶并弹出后输出什么？',
       code: `#include <iostream>
 #include <queue>
+#include <functional>
 #include <vector>
 using namespace std;
 int main() {
