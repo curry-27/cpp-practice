@@ -2712,6 +2712,13 @@ ${cur.code}
 
     if (window.SuiteCloudSync) {
       window.SuiteCloudSync.register({
+        openHub(due) {
+          if (!due) return true;
+          updateDueCount();
+          if ($('btnDue').disabled) return false;
+          $('btnDue').click();
+          return true;
+        },
         appId: 'cpp',
         appName: 'C/C++ 看代码 · 排错台',
         fileName: 'cpp-drill-sync.json',
