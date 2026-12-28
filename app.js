@@ -592,12 +592,12 @@
     const canDyn = ui.useDynamic && targetCat !== 'vs_bug' && window.CPP_DYNAMIC_GEN;
     if (canDyn && (all.length === 0 || (unseen.length === 0 && Math.random() < 0.35))) {
       const dyn = window.CPP_DYNAMIC_GEN.generate(targetCat, targetLang);
-      if (dyn) { loadQuestion(dyn); return; }
+      if (dyn) { loadQuestion(Study.variant(dyn, cur)); return; }
     }
     const candidates = unseen.length ? unseen : all;
     if (!candidates.length) { pickNextQuestion(); return; }
     const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-    loadQuestion(chosen);
+    loadQuestion(Study.variant(chosen, cur));
   }
 
   function goPrevQuestion() {
@@ -663,6 +663,7 @@
     if ($('btnPrev')) $('btnPrev').disabled = ui.historyPos <= 0;
 
     ui.currentQ = q;
+    globalThis.Study?.start(q, 'qPrompt');
     ui.answered = false;
     ui.graded = false;
     ui.lastAnswerRight = false;
@@ -822,9 +823,16 @@
     plans[id] = { level, at, due: at + gaps[level] * 60000 };
   }
 
-  function recordResult(q, isCorrect) {
+  function recordResult(q, isCorrect, exam = false) {
+    const practiceLog = !exam && globalThis.Study;
+    if (practiceLog && q) practiceLog.record(q, isCorrect);
+    const guessed = practiceLog && ['纯猜','提示','犹豫'].includes(practiceLog.confidence);
     state.streakAt = Date.now();
-    if (!isCorrect || state.wrongIds.includes(q.id)) planReview(q.id, isCorrect);
+    if (!isCorrect || guessed || state.wrongIds.includes(q.id)) planReview(q.id, isCorrect && !guessed);
+    if (guessed && isCorrect) {
+      upsertDynamicToExtra(q);
+      if (!state.wrongIds.includes(q.id)) state.wrongIds.unshift(q.id);
+    }
     ui.lastAnswerRight = !!isCorrect;
     state.total += 1;
     if (!Array.isArray(state.solvedIds)) state.solvedIds = [];
@@ -1179,7 +1187,7 @@
     const breakdownHtml = items.map((it, idx) => {
       const ok = it.picked === it.ans;
       if (ok) rightCnt += 1;
-      recordResult(it.q, ok);
+      recordResult(it.q, ok, true);
       const userChoice = it.picked === null ? '未作答' : it.opts[it.picked];
       const rightChoice = it.opts[it.ans];
       return `<div class="breakdown-item">
@@ -1320,7 +1328,7 @@
   }
 
   function downloadText(filename, text, mime) {
-    const blob = new Blob([text], { type: mime });
+    const blob = new Blob([mime.startsWith('text/') ? '\uFEFF' : '', text], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1470,94 +1478,6 @@
   }
 
   // 把 AI 返回的 Markdown / 代码块 / 残留 LaTeX 美化成干净 HTML，彻底消除“乱码感”
-  function renderAiReplyHtml(rawText) {
-    let text = String(rawText || '').replace(/\r\n/g, '\n').trim();
-    if (!text) return '<p>AI 未返回内容，请重试。</p>';
-
-    // 先抽取围栏代码块 ```...```
-    const codeBlocks = [];
-    text = text.replace(/```[a-zA-Z0-9_+#-]*\n([\s\S]*?)```/g, (_, code) => {
-      const idx = codeBlocks.push(code.replace(/\n$/, '')) - 1;
-      return `\n@@CODEBLOCK_${idx}@@\n`;
-    });
-
-    function formatInline(str) {
-      // 去掉常见 LaTeX 符号（如 $2^{32}-1$、\times、\le、\ge、\neq）防止出现乱码
-      let s = str
-        .replace(/\$\$([^$]+)\$\$/g, '$1')
-        .replace(/\$([^$\n]{1,80})\$/g, '$1')
-        .replace(/\\times/g, '×')
-        .replace(/\\div/g, '÷')
-        .replace(/\\le(?:q)?\b/g, '≤')
-        .replace(/\\ge(?:q)?\b/g, '≥')
-        .replace(/\\ne(?:q)?\b/g, '≠')
-        .replace(/\\rightarrow|\\to\b/g, '→')
-        .replace(/\^\{([^}]+)\}/g, '^$1');
-
-      // 保护行内 `code`
-      const inlineCodes = [];
-      s = s.replace(/`([^`\n]+)`/g, (_, c) => {
-        const idx = inlineCodes.push(c) - 1;
-        return `\u0001IC${idx}\u0002`;
-      });
-
-      s = escHtml(s);
-      s = s.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>');
-      s = s.replace(/\*([^*\n]+?)\*/g, '<em>$1</em>');
-      s = s.replace(/\u0001IC(\d+)\u0002/g, (_, i) => `<code>${escHtml(inlineCodes[Number(i)])}</code>`);
-      return s;
-    }
-
-    const lines = text.split('\n');
-    const htmlParts = [];
-    let inUl = false;
-    let inOl = false;
-
-    function closeLists() {
-      if (inUl) { htmlParts.push('</ul>'); inUl = false; }
-      if (inOl) { htmlParts.push('</ol>'); inOl = false; }
-    }
-
-    lines.forEach(line => {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        closeLists();
-        return;
-      }
-      const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
-      if (cbMatch) {
-        closeLists();
-        const rawCode = codeBlocks[Number(cbMatch[1])] || '';
-        const highlighted = rawCode.split('\n').map(l => highlightCppLine(l)).join('\n');
-        htmlParts.push(`<pre class="ai-code-block">${highlighted}</pre>`);
-        return;
-      }
-      const hMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
-      if (hMatch) {
-        closeLists();
-        htmlParts.push(`<h4>${formatInline(hMatch[1])}</h4>`);
-        return;
-      }
-      const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
-      if (ulMatch) {
-        if (inOl) { htmlParts.push('</ol>'); inOl = false; }
-        if (!inUl) { htmlParts.push('<ul>'); inUl = true; }
-        htmlParts.push(`<li>${formatInline(ulMatch[1])}</li>`);
-        return;
-      }
-      const olMatch = trimmed.match(/^\d+[.)、]\s+(.+)$/);
-      if (olMatch) {
-        if (inUl) { htmlParts.push('</ul>'); inUl = false; }
-        if (!inOl) { htmlParts.push('<ol>'); inOl = true; }
-        htmlParts.push(`<li>${formatInline(olMatch[1])}</li>`);
-        return;
-      }
-      closeLists();
-      htmlParts.push(`<p>${formatInline(trimmed)}</p>`);
-    });
-    closeLists();
-    return htmlParts.join('');
-  }
 
   // 按版本号与免费层可用优先级排序候选 Gemini 文本模型
   function rankGeminiModel(name) {
@@ -1771,7 +1691,7 @@
           box.innerHTML = `<p style="color:var(--muted);">${escHtml(msg)}</p>`;
         }
       });
-      box.innerHTML = renderAiReplyHtml(reply);
+      Study.rich(box, reply);
     } catch (err) {
       box.innerHTML = `<p style="color:var(--danger);">${escHtml(err.cancelled ? err.message : '无法调用 AI：' + err.message)}</p>`;
     } finally {
@@ -1797,7 +1717,7 @@
         const dyn = window.CPP_DYNAMIC_GEN.generate(cat, qLang);
         if (dyn) {
           dyn.sub = `举一反三 · ${dyn.sub}`;
-          loadQuestion(dyn);
+          loadQuestion(Study.variant(dyn, cur));
           return;
         }
       }
@@ -1843,7 +1763,7 @@ ${cur.code}
       saveExtraBank();
       updateStatsUI();
       exitDrillQueue();
-      loadQuestion(qObj);
+      loadQuestion(Study.variant(qObj, cur));
     } catch (err) {
       // 出错时友好提示并可选本地同考点变式兜底
       const useLocal = confirm(`AI 举一反三失败（${err.message}）。\n\n是否立刻切一道本地同专题的题继续巩固？`);
@@ -2279,6 +2199,7 @@ ${cur.code}
     });
 
     $('btnHint').addEventListener('click', () => {
+      globalThis.Study?.hint();
       $('hintBox').classList.toggle('hidden');
     });
 
@@ -2592,7 +2513,7 @@ ${cur.code}
     if ($('btnCopySyncCode')) {
       $('btnCopySyncCode').addEventListener('click', () => {
         try {
-          const token = encodeSyncPayload({ version: 2, exportedAt: new Date().toISOString(), state, extraBank });
+          const token = encodeSyncPayload({ studyLog:globalThis.Study?.exportLog(), version: 2, exportedAt: new Date().toISOString(), state, extraBank });
           copyToClipboard(token, $('btnCopySyncCode'));
           $('syncCodeLog').textContent = `已复制同步文本（共 ${token.length} 字符）！发到微信文件传输助手，在另一台设备粘贴恢复即可。`;
         } catch (err) {
@@ -2604,6 +2525,7 @@ ${cur.code}
       $('btnRestoreSyncCode').addEventListener('click', () => {
         try {
           const data = decodeSyncPayload($('syncCodeInput').value);
+          globalThis.Study?.importLog(data.studyLog);
           if (data.state) state = Object.assign({}, defaultState, data.state);
           if (Array.isArray(data.extraBank)) extraBank = data.extraBank;
           saveState();
@@ -2620,7 +2542,7 @@ ${cur.code}
 
     // 数据备份导出/导入
     $('btnExportJson').addEventListener('click', () => {
-      const payload = { version: 2, exportedAt: new Date().toISOString(), state, extraBank };
+      const payload = { studyLog:globalThis.Study?.exportLog(), version: 2, exportedAt: new Date().toISOString(), state, extraBank };
       downloadText(`cpp_drill_backup_${Date.now()}.json`, JSON.stringify(payload, null, 2), 'application/json');
     });
     $('inputImportJson').addEventListener('change', e => {
@@ -2629,7 +2551,8 @@ ${cur.code}
       const reader = new FileReader();
       reader.onload = () => {
         try {
-          const data = JSON.parse(reader.result);
+          const data = JSON.parse(Study.decode(reader.result));
+          globalThis.Study?.importLog(data.studyLog);
           if (data.state) state = Object.assign({}, defaultState, data.state);
           if (Array.isArray(data.extraBank)) extraBank = data.extraBank;
           saveState();
@@ -2641,7 +2564,7 @@ ${cur.code}
           alert(`导入失败：${err.message}`);
         }
       };
-      reader.readAsText(file);
+      reader.readAsArrayBuffer(file);
     });
     $('btnResetStats').addEventListener('click', () => {
       if (!confirm('只重置做题统计与专题进度（保留错题本、收藏和自定义题），确定吗？')) return;
@@ -2721,10 +2644,10 @@ ${cur.code}
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
-        $('batchJsonInput').value = reader.result || '';
+        try { $('batchJsonInput').value = Study.decode(reader.result); } catch { alert('文件编码异常，请重新导出 UTF-8 文件'); }
         $('batchAddLog').textContent = `已载入文件 ${file.name}，点右下角「校验并批量实时入库」即可！`;
       };
-      reader.readAsText(file);
+      reader.readAsArrayBuffer(file);
     });
 
     $('btnSubmitBatch').addEventListener('click', () => {
